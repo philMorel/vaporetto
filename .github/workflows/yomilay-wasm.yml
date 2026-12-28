@@ -1,0 +1,55 @@
+name: YomiLay Vaporetto WASM
+
+on:
+  push:
+    branches:
+      - 'yomilay-wasm-v*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: github.repository == 'philMorel/vaporetto'
+    timeout-minutes: 20
+    runs-on: ubuntu-24.04
+    env:
+      RUSTUP_TOOLCHAIN: '1.101.0'
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24.14.1'
+      - name: Check official upstream release
+        shell: bash
+        run: |
+          latest="$(curl --proto '=https' --tlsv1.2 -fLSs https://api.github.com/repos/daac-tools/vaporetto/releases/latest | jq -er .tag_name)" || latest=unknown
+          echo "Official upstream latest: $latest; reviewed base: v0.7.0" >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$latest" != 'v0.7.0' ]]; then
+            echo '::warning::Official release differs from the reviewed pin, or could not be fetched; do not auto-upgrade.'
+          fi
+      - name: Install exact tools
+        shell: bash
+        run: |
+          rustup toolchain install 1.101.0 --profile minimal --target wasm32-unknown-unknown
+          archive=wasm-bindgen-0.2.127-x86_64-unknown-linux-musl.tar.gz
+          curl --proto '=https' --tlsv1.2 -fLSs --retry 3 "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.127/$archive" -o "$RUNNER_TEMP/$archive"
+          printf '61d4a7dc85acfa0d2354ccc0b8361928c7e52a746d17f28ebaa795ed3dc1614a  %s\n' "$RUNNER_TEMP/$archive" | sha256sum -c -
+          mkdir "$RUNNER_TEMP/wasm-bin"
+          tar -xzf "$RUNNER_TEMP/$archive" --strip-components=1 -C "$RUNNER_TEMP/wasm-bin" 'wasm-bindgen-0.2.127-x86_64-unknown-linux-musl/wasm-bindgen'
+          echo "$RUNNER_TEMP/wasm-bin" >> "$GITHUB_PATH"
+      - name: Compile and verify WASM and exact paired predictor
+        shell: bash
+        run: |
+          ports/yomilay-wasm/build.sh "$RUNNER_TEMP/vaporetto-wasm"
+          cat "$RUNNER_TEMP/vaporetto-wasm/compatibility.json" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: vaporetto-dynamic-wasm-and-predictor
+          path: ${{ runner.temp }}/vaporetto-wasm/
+          if-no-files-found: error
+          retention-days: 30
