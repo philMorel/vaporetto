@@ -1,0 +1,12 @@
+[package]
+name = "yomilay-vaporetto-serialize"
+version = "0.1.0"
+edition = "2021"
+publish = false
+[dependencies]
+vaporetto = { version = "=0.7.0", default-features = false, features = ["std", "cache-type-score", "tag-prediction", "charwise-pma"] }
+zstd = "=0.13.6"
+[profile.release]
+codegen-units = 2
+
+[workspace]

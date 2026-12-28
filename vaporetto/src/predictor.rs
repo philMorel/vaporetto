@@ -282,6 +282,49 @@ impl Serializable for PatternValue {
 
 /// Boundary weights associated with the patterns of an automaton.
 ///
+
+#[derive(Default)]
+struct PackedBoundary {
+    indexes: Vec<(u32,i16)>,
+    values: Vec<i32>,
+}
+impl PackedBoundary {
+    fn len(&self)->usize{ self.indexes.len() }
+    fn push(&mut self,w:PositionalWeight<WeightVector>) {
+        self.indexes.push((self.values.len() as u32,w.offset));
+        match w.weight {WeightVector::Variable(v)=>self.values.extend(v)}
+    }
+    fn finish(&mut self){self.indexes.shrink_to_fit();self.values.shrink_to_fit();}
+    fn add_score(&self,index:usize,end:isize,ys:&mut[i32]){
+        let (a,off)=self.indexes[index];
+        let b=self.indexes.get(index+1).map_or(self.values.len(),|x|x.0 as usize);
+        let w=&self.values[a as usize..b];
+        let pos=end+isize::from(off);
+        if pos>=0 { for(y,x)in ys[pos as usize..].iter_mut().zip(w){*y+=*x;} }
+        else if let Some(xs)=w.get((-pos)as usize..){for(y,x)in ys.iter_mut().zip(xs){*y+=*x;}}
+    }
+}
+impl<'de> Deserialize<'de> for PackedBoundary {
+    fn deserialize<D:Deserializer<'de>>(d:D)->core::result::Result<Self,D::Error>{
+        struct Visitor;
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value=PackedBoundary;
+            fn expecting(&self,f:&mut core::fmt::Formatter)->core::fmt::Result { write!(f,"boundary weight vector") }
+            fn visit_seq<A:serde::de::SeqAccess<'de>>(self,mut a:A)->core::result::Result<Self::Value,A::Error>{
+                let mut m=PackedBoundary::default();
+                if let Some(n)=a.size_hint() { m.indexes.reserve(n); m.values.reserve(n*9); }
+                while let Some(w)=a.next_element::<PositionalWeight<WeightVector>>()? { m.push(w); }
+                m.finish(); Ok(m)
+            }
+        }
+        d.deserialize_seq(Visitor)
+    }
+}
+impl Serialize for PackedBoundary {
+    fn serialize<S:Serializer>(&self,_s:S)->core::result::Result<S::Ok,S::Error>{
+        Err(serde::ser::Error::custom("compact browser inference runtime cannot serialize"))
+    }
+}
 /// [`BoundaryWeights::push()`] returns a [`PatternValue`] that should be associated with the
 /// pattern, and [`BoundaryWeights::add_score()`] adds the weight specified by the value. Most
 /// weights are stored in the values, and the other weights are stored in this storage.
@@ -297,7 +340,7 @@ pub struct BoundaryWeights {
     #[serde(skip)]
     n_fixed: usize,
 
-    variable: Vec<PositionalWeight<WeightVector>>,
+    variable: PackedBoundary,
 }
 
 impl BoundaryWeights {
@@ -309,7 +352,7 @@ impl BoundaryWeights {
             fixed_offset: i16::from(window_size) - i16::try_from(WEIGHT_FIXED_LEN).unwrap(),
             #[cfg(feature = "fix-weight-length")]
             n_fixed: 0,
-            variable: vec![],
+            variable: PackedBoundary::default(),
         }
     }
 
@@ -377,9 +420,7 @@ impl BoundaryWeights {
         if value.id & VARIABLE_WEIGHT_FLAG != 0 {
             let index = usize::try_from(value.id & VALUE_INDEX_MASK).unwrap();
             debug_assert!(index < self.variable.len());
-            self.variable
-                .get_unchecked(index)
-                .add_score(isize::try_from(end).unwrap(), ys);
+            self.variable.add_score(index,isize::try_from(end).unwrap(),ys);
             return;
         }
 
@@ -570,6 +611,60 @@ impl TagPredictor {
     }
 }
 
+
+/// Lossless singleton-tag storage for ordinary prediction; optional tag-score diagnostics are not supported by this browser inference fork.
+#[cfg(feature = "tag-prediction")]
+#[derive(Default)]
+struct CompactTagMap {
+    bytes: Vec<u8>,
+    singles: Vec<[u32;4]>,
+    multi: HashMap<String,(u32,TagPredictor)>,
+}
+#[cfg(feature = "tag-prediction")]
+impl CompactTagMap {
+    fn insert(&mut self,key:String,value:(u32,TagPredictor)) {
+        let (_id,ref tp)=value;
+        if tp.tags.len()==1 && tp.tags[0].len()==1 && tp.bias.len()==0 {
+            let a=self.bytes.len() as u32; self.bytes.extend_from_slice(key.as_bytes());
+            let b=self.bytes.len() as u32; self.bytes.extend_from_slice(tp.tags[0][0].as_bytes());
+            let c=self.bytes.len() as u32;
+            self.singles.push([a,b,c,0]);
+        } else { self.multi.insert(key,value); }
+    }
+    fn finish(&mut self) {
+        let bytes=&self.bytes;
+        self.singles.sort_unstable_by(|a,b|bytes[a[0] as usize..a[1] as usize].cmp(&bytes[b[0] as usize..b[1] as usize]));
+        self.singles.shrink_to_fit();self.bytes.shrink_to_fit();self.multi.shrink_to_fit();
+    }
+    fn single(&self,key:&str)->Option<&str> {
+        let i=self.singles.binary_search_by(|a|self.bytes[a[0] as usize..a[1] as usize].cmp(key.as_bytes())).ok()?;
+        let a=self.singles[i]; core::str::from_utf8(&self.bytes[a[1] as usize..a[2] as usize]).ok()
+    }
+    fn get(&self,key:&str)->Option<&(u32,TagPredictor)> { self.multi.get(key) }
+}
+#[cfg(feature = "tag-prediction")]
+impl<'de> Deserialize<'de> for CompactTagMap {
+    fn deserialize<D:Deserializer<'de>>(d:D)->core::result::Result<Self,D::Error>{
+        struct Visitor;
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value=CompactTagMap;
+            fn expecting(&self,f:&mut core::fmt::Formatter)->core::fmt::Result { write!(f,"tag map") }
+            fn visit_map<A:serde::de::MapAccess<'de>>(self,mut a:A)->core::result::Result<Self::Value,A::Error>{
+                let mut m=CompactTagMap::default();
+                if let Some(n)=a.size_hint() { m.singles.reserve(n); m.bytes.reserve(n*28); }
+                while let Some((key,val))=a.next_entry::<String,(u32,TagPredictor)>()? { m.insert(key,val); }
+                m.finish(); Ok(m)
+            }
+        }
+        d.deserialize_map(Visitor)
+    }
+}
+#[cfg(feature = "tag-prediction")]
+impl Serialize for CompactTagMap {
+    fn serialize<S:Serializer>(&self,_s:S)->core::result::Result<S::Ok,S::Error>{
+        Err(serde::ser::Error::custom("compact browser inference runtime cannot serialize"))
+    }
+}
 /// WARNING: Deserialization is inherently unsafe. Do not publish this struct outside this crate.
 #[derive(Deserialize, Serialize)]
 pub struct PredictorData {
@@ -578,7 +673,7 @@ pub struct PredictorData {
     bias: i32,
 
     #[cfg(feature = "tag-prediction")]
-    tag_predictor: Option<HashMap<String, (u32, TagPredictor)>>,
+    tag_predictor: Option<CompactTagMap>,
     #[cfg(feature = "tag-prediction")]
     n_tags: usize,
 }
@@ -647,6 +742,10 @@ pub struct Predictor {
 }
 
 impl Predictor {
+    /// Test membership in the original token tag map, including pooled singleton tags.
+    pub fn has_tag_token(&self, token: &str)->bool {
+        self.data.tag_predictor.as_ref().is_some_and(|m|m.single(token).is_some()||m.get(token).is_some())
+    }
     /// Creates a new predictor from the model.
     ///
     /// # Arguments
@@ -671,7 +770,7 @@ impl Predictor {
         }
         #[cfg(feature = "tag-prediction")]
         let tag_predictor = predict_tags.then(|| {
-            let mut tag_predictor = HashMap::new();
+            let mut tag_predictor = CompactTagMap::default();
             for (i, tag_model) in model.0.tag_models.into_iter().enumerate() {
                 n_tags = n_tags.max(tag_model.tags.len());
                 // token does not duplicate in the model.
@@ -685,6 +784,7 @@ impl Predictor {
                 tag_char_ngram_model.push(tag_model.char_ngram_model);
                 tag_type_ngram_model.push(tag_model.type_ngram_model);
             }
+            tag_predictor.finish();
             tag_predictor
         });
 
@@ -780,7 +880,10 @@ impl Predictor {
             } else if b == CharacterBoundary::WordBoundary {
                 if let Some(&range_start) = range_start.as_ref() {
                     let token = sentence.text_substring(range_start, i + 1);
-                    if let Some((token_id, tag_predictor)) = tag_predictor.get(token) {
+                    if let Some(reading)=tag_predictor.single(token) {
+                        assert!(!self.tag_scores);
+                        sentence.tags[i*self.data.n_tags]=Some(Cow::Borrowed(reading));
+                    } else if let Some((token_id, tag_predictor)) = tag_predictor.get(token) {
                         scores.clear();
                         scores.resize(tag_predictor.bias().len(), 0);
                         tag_predictor.bias().add_scores(&mut scores);
@@ -813,7 +916,11 @@ impl Predictor {
         }
         if let Some(&range_start) = range_start.as_ref() {
             let token = sentence.text_substring(range_start, sentence.len());
-            if let Some((token_id, tag_predictor)) = tag_predictor.get(token) {
+            if let Some(reading)=tag_predictor.single(token) {
+                assert!(!self.tag_scores);
+                let i=sentence.len()-1;
+                sentence.tags[i*self.data.n_tags]=Some(Cow::Borrowed(reading));
+            } else if let Some((token_id, tag_predictor)) = tag_predictor.get(token) {
                 scores.clear();
                 scores.resize(tag_predictor.bias().len(), 0);
                 tag_predictor.bias().add_scores(&mut scores);
@@ -849,6 +956,19 @@ impl Predictor {
         Ok(postcard::to_allocvec(&self.data)?)
     }
 
+
+    /// Streaming load of a producer-verified artifact, with borrowed PMA scratch.
+    /// # Safety
+    /// Caller must verify the exact producer artifact before use.
+    pub unsafe fn deserialize_from_reader_unchecked<R:std::io::Read>(reader:R)->Result<Self>{
+        let mut scratch=vec![0u8; 32*1024*1024];
+        let (data,(mut reader,_))=postcard::from_io::<PredictorData,_>((reader,&mut scratch))?;
+        let mut tail=[0u8;1];
+        if reader.read(&mut tail).map_err(|_| VaporettoError::invalid_model("read tail"))?!=0 {
+            return Err(VaporettoError::invalid_model("trailing predictor bytes"));
+        }
+        Ok(Self{data,tag_scores:false})
+    }
     /// Deserializes a predictor from a given slice and returns a tuple of the predictor and the remaining slice.
     ///
     /// # Safety
