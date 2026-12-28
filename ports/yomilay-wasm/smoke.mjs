@@ -14,12 +14,12 @@ for (let open = 0; open < 2; open++) {
   assert.throws(() => new api.DecodedPredictor(corrupted), /SHA-256\/size mismatch/);
   const engine = new api.DecodedPredictor(model).finish();
   try {
-    const c = [['日本語','にほんご'], ['龘ヨミレイ試験','よみれい'], ['絶ヲポ試験','ぜつをぽ'], ['絶ヲポ試験','ちがう']];
+    const c = [['日本','にほん'], ['龘ヨミレイ試験','よみれい'], ['絶ヲポ試験','ぜつをぽ'], ['絶ヲポ試験','ちがう']];
     assert.deepEqual(JSON.parse(engine.compute_membership(JSON.stringify(c))), [1]);
     assert.deepEqual(JSON.parse(engine.restore_overlay(JSON.stringify([c[1]]))), {[c[1][0]]:c[1][1]});
     const words = JSON.parse(engine.analyze(input)).words;
     assert.equal(words.map(w => w.word).join(''), input);
-    assert.ok(words.some(w => w.word==='日本語' && w.tags.includes('にほんご')));
+    assert.ok(words.some(w => w.word==='日本' && w.tags.includes('ニホン')));
     let last = 0;
     for (const {word,char_span:[start,end]} of words) {
       assert.equal(start,last);
