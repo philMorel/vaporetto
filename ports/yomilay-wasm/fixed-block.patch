@@ -1,0 +1,289 @@
+--- a/src/predictor.rs
++++ b/src/predictor.rs
+@@ -282,6 +282,119 @@
+ 
+ /// Boundary weights associated with the patterns of an automaton.
+ ///
++
++// Direct one-allocation restoration of authenticated packed model vectors.
++fn serialize_byte_chunks<S:Serializer>(bytes:&Vec<u8>,s:S)->core::result::Result<S::Ok,S::Error>{
++    use serde::ser::SerializeSeq;
++    let mut seq=s.serialize_seq(Some(bytes.len().div_ceil(1048576)))?;
++    for chunk in bytes.chunks(1048576){seq.serialize_element(&crate::utils::Bytes(chunk))?;}seq.end()
++}
++fn packed_bytes<'de,D:Deserializer<'de>>(d:D)->core::result::Result<Vec<u8>,D::Error>{
++    struct ChunkSeed<'a>(&'a mut Vec<u8>);
++    impl<'de> serde::de::DeserializeSeed<'de> for ChunkSeed<'_>{
++        type Value=();
++        fn deserialize<X:Deserializer<'de>>(self,d:X)->core::result::Result<(),X::Error>{
++            struct Chunk<'a>(&'a mut Vec<u8>);
++            impl<'de> serde::de::Visitor<'de> for Chunk<'_>{
++                type Value=();
++                fn expecting(&self,f:&mut core::fmt::Formatter)->core::fmt::Result{write!(f,"packed byte chunk")}
++                fn visit_bytes<E:serde::de::Error>(self,v:&[u8])->core::result::Result<(),E>{self.0.extend_from_slice(v);Ok(())}
++            }
++            d.deserialize_byte_buf(Chunk(self.0))
++        }
++    }
++    struct V;
++    impl<'de> serde::de::Visitor<'de> for V{
++        type Value=Vec<u8>;
++        fn expecting(&self,f:&mut core::fmt::Formatter)->core::fmt::Result{write!(f,"packed byte pool chunks")}
++        fn visit_seq<A:serde::de::SeqAccess<'de>>(self,mut a:A)->core::result::Result<Self::Value,A::Error>{
++            let mut bytes=Vec::with_capacity(a.size_hint().unwrap_or(0)*1048576);
++            while a.next_element_seed(ChunkSeed(&mut bytes))?.is_some(){}Ok(bytes)
++        }
++    }
++    d.deserialize_seq(V)
++}
++// Research: portable fixed-width arrays, chunked byte copies, no unsafe views or
++// per-scalar varint reader. This data is produced from the authenticated model.
++const FIXED_CHUNK:usize=32768;
++trait FixedRow:Sized {
++    const WIDTH:usize;
++    fn put(&self,out:&mut Vec<u8>);
++    fn get(bytes:&[u8])->Self;
++}
++impl FixedRow for i32{
++    const WIDTH:usize=4;
++    fn put(&self,out:&mut Vec<u8>){out.extend_from_slice(&self.to_le_bytes())}
++    fn get(b:&[u8])->Self{i32::from_le_bytes(b.try_into().unwrap())}
++}
++impl FixedRow for (u32,i16){
++    const WIDTH:usize=6;
++    fn put(&self,out:&mut Vec<u8>){out.extend_from_slice(&self.0.to_le_bytes());out.extend_from_slice(&self.1.to_le_bytes())}
++    fn get(b:&[u8])->Self{(u32::from_le_bytes(b[..4].try_into().unwrap()),i16::from_le_bytes(b[4..].try_into().unwrap()))}
++}
++impl FixedRow for [u32;4]{
++    const WIDTH:usize=12;
++    fn put(&self,out:&mut Vec<u8>){assert_eq!(self[3],0);for x in &self[..3]{out.extend_from_slice(&x.to_le_bytes())}}
++    fn get(b:&[u8])->Self{[u32::from_le_bytes(b[0..4].try_into().unwrap()),u32::from_le_bytes(b[4..8].try_into().unwrap()),u32::from_le_bytes(b[8..12].try_into().unwrap()),0]}
++}
++fn fixed_serialize<S:Serializer,T:FixedRow>(rows:&Vec<T>,s:S)->core::result::Result<S::Ok,S::Error>{
++    use serde::ser::SerializeSeq;
++    let mut seq=s.serialize_seq(Some(rows.len().div_ceil(FIXED_CHUNK)))?;
++    let mut bytes=Vec::with_capacity(FIXED_CHUNK*T::WIDTH);
++    for chunk in rows.chunks(FIXED_CHUNK){bytes.clear();for row in chunk{row.put(&mut bytes)}seq.serialize_element(&crate::utils::Bytes(&bytes))?;}
++    seq.end()
++}
++fn fixed_deserialize<'de,D:Deserializer<'de>,T:FixedRow>(d:D)->core::result::Result<Vec<T>,D::Error>{
++    struct Seed<'a,T>(&'a mut Vec<T>);
++    impl<'de,T:FixedRow> serde::de::DeserializeSeed<'de> for Seed<'_,T>{
++        type Value=();
++        fn deserialize<D:Deserializer<'de>>(self,d:D)->core::result::Result<(),D::Error>{
++            struct Chunk<'a,T>(&'a mut Vec<T>);
++            impl<'de,T:FixedRow> serde::de::Visitor<'de> for Chunk<'_,T>{
++                type Value=();
++                fn expecting(&self,f:&mut core::fmt::Formatter)->core::fmt::Result{write!(f,"fixed-width rows")}
++                fn visit_bytes<E:serde::de::Error>(self,b:&[u8])->core::result::Result<(),E>{
++                    if b.len()%T::WIDTH!=0||b.len()>FIXED_CHUNK*T::WIDTH{return Err(E::custom("invalid fixed row block"));}
++                    self.0.extend(b.chunks_exact(T::WIDTH).map(T::get));Ok(())
++                }
++            }
++            d.deserialize_byte_buf(Chunk(self.0))
++        }
++    }
++    struct V<T>(core::marker::PhantomData<T>);
++    impl<'de,T:FixedRow> serde::de::Visitor<'de> for V<T>{
++        type Value=Vec<T>;
++        fn expecting(&self,f:&mut core::fmt::Formatter)->core::fmt::Result{write!(f,"fixed row blocks")}
++        fn visit_seq<A:serde::de::SeqAccess<'de>>(self,mut a:A)->core::result::Result<Vec<T>,A::Error>{
++            let mut v=Vec::with_capacity(a.size_hint().unwrap_or(0)*FIXED_CHUNK);
++            while a.next_element_seed(Seed(&mut v))?.is_some(){}Ok(v)
++        }
++    }
++    d.deserialize_seq(V(core::marker::PhantomData))
++}
++
++#[derive(Default,Deserialize,Serialize)]
++struct PackedBoundary {
++    #[serde(deserialize_with="fixed_deserialize",serialize_with="fixed_serialize")]
++    indexes: Vec<(u32,i16)>,
++    #[serde(deserialize_with="fixed_deserialize",serialize_with="fixed_serialize")]
++    values: Vec<i32>,
++}
++impl PackedBoundary {
++    fn len(&self)->usize{ self.indexes.len() }
++    fn push(&mut self,w:PositionalWeight<WeightVector>) {
++        self.indexes.push((self.values.len() as u32,w.offset));
++        match w.weight {WeightVector::Variable(v)=>self.values.extend(v)}
++    }
++    fn add_score(&self,index:usize,end:isize,ys:&mut[i32]){
++        let (a,off)=self.indexes[index];
++        let b=self.indexes.get(index+1).map_or(self.values.len(),|x|x.0 as usize);
++        let w=&self.values[a as usize..b];
++        let pos=end+isize::from(off);
++        if pos>=0 { for(y,x)in ys[pos as usize..].iter_mut().zip(w){*y+=*x;} }
++        else if let Some(xs)=w.get((-pos)as usize..){for(y,x)in ys.iter_mut().zip(xs){*y+=*x;}}
++    }
++}
+ /// [`BoundaryWeights::push()`] returns a [`PatternValue`] that should be associated with the
+ /// pattern, and [`BoundaryWeights::add_score()`] adds the weight specified by the value. Most
+ /// weights are stored in the values, and the other weights are stored in this storage.
+@@ -297,7 +410,7 @@
+     #[serde(skip)]
+     n_fixed: usize,
+ 
+-    variable: Vec<PositionalWeight<WeightVector>>,
++    variable: PackedBoundary,
+ }
+ 
+ impl BoundaryWeights {
+@@ -309,7 +422,7 @@
+             fixed_offset: i16::from(window_size) - i16::try_from(WEIGHT_FIXED_LEN).unwrap(),
+             #[cfg(feature = "fix-weight-length")]
+             n_fixed: 0,
+-            variable: vec![],
++            variable: PackedBoundary::default(),
+         }
+     }
+ 
+@@ -377,9 +490,7 @@
+         if value.id & VARIABLE_WEIGHT_FLAG != 0 {
+             let index = usize::try_from(value.id & VALUE_INDEX_MASK).unwrap();
+             debug_assert!(index < self.variable.len());
+-            self.variable
+-                .get_unchecked(index)
+-                .add_score(isize::try_from(end).unwrap(), ys);
++            self.variable.add_score(index,isize::try_from(end).unwrap(),ys);
+             return;
+         }
+ 
+@@ -570,6 +681,55 @@
+     }
+ }
+ 
++
++#[cfg(feature = "tag-prediction")]
++fn serialize_multi_tags<S:Serializer>(m:&HashMap<String,(u32,TagPredictor)>,s:S)->core::result::Result<S::Ok,S::Error>{
++    let sorted:alloc::collections::BTreeMap<_,_>=m.iter().collect();
++    sorted.serialize(s)
++}
++
++/// Lossless singleton-tag storage for ordinary prediction; optional tag-score diagnostics are not supported by this browser inference fork.
++#[cfg(feature = "tag-prediction")]
++#[derive(Default,Deserialize,Serialize)]
++struct CompactTagMap {
++    #[serde(deserialize_with="packed_bytes",serialize_with="serialize_byte_chunks")]
++    bytes: Vec<u8>,
++    #[serde(deserialize_with="fixed_deserialize",serialize_with="fixed_serialize")]
++    singles: Vec<[u32;4]>,
++    #[serde(serialize_with="serialize_multi_tags")]
++    multi: HashMap<String,(u32,TagPredictor)>,
++}
++#[cfg(feature = "tag-prediction")]
++impl CompactTagMap {
++    fn insert(&mut self,key:String,value:(u32,TagPredictor)) {
++        let (_id,ref tp)=value;
++        if tp.tags.len()==1 && tp.tags[0].len()==1 && tp.bias.len()==0 {
++            let a=self.bytes.len() as u32; self.bytes.extend_from_slice(key.as_bytes());
++            let b=self.bytes.len() as u32; self.bytes.extend_from_slice(tp.tags[0][0].as_bytes());
++            let c=self.bytes.len() as u32;
++            self.singles.push([a,b,c,0]);
++        } else { self.multi.insert(key,value); }
++    }
++    fn finish(&mut self) {
++        let bytes=&self.bytes;
++        self.singles.sort_unstable_by(|a,b|bytes[a[0] as usize..a[1] as usize].cmp(&bytes[b[0] as usize..b[1] as usize]));
++        // Offline producer only: store keys and readings in exact sorted order.
++        let mut packed=Vec::with_capacity(bytes.len());
++        for offsets in &mut self.singles {
++            let [a,b,c,_]=*offsets;
++            let start=packed.len() as u32;
++            packed.extend_from_slice(&bytes[a as usize..c as usize]);
++            *offsets=[start,start+b-a,start+c-a,0];
++        }
++        self.bytes=packed;
++        self.singles.shrink_to_fit();self.bytes.shrink_to_fit();self.multi.shrink_to_fit();
++    }
++    fn single(&self,key:&str)->Option<&str> {
++        let i=self.singles.binary_search_by(|a|self.bytes[a[0] as usize..a[1] as usize].cmp(key.as_bytes())).ok()?;
++        let a=self.singles[i]; core::str::from_utf8(&self.bytes[a[1] as usize..a[2] as usize]).ok()
++    }
++    fn get(&self,key:&str)->Option<&(u32,TagPredictor)> { self.multi.get(key) }
++}
+ /// WARNING: Deserialization is inherently unsafe. Do not publish this struct outside this crate.
+ #[derive(Deserialize, Serialize)]
+ pub struct PredictorData {
+@@ -578,7 +738,7 @@
+     bias: i32,
+ 
+     #[cfg(feature = "tag-prediction")]
+-    tag_predictor: Option<HashMap<String, (u32, TagPredictor)>>,
++    tag_predictor: Option<CompactTagMap>,
+     #[cfg(feature = "tag-prediction")]
+     n_tags: usize,
+ }
+@@ -647,6 +807,10 @@
+ }
+ 
+ impl Predictor {
++    /// Test membership in the original token tag map, including pooled singleton tags.
++    pub fn has_tag_token(&self, token: &str)->bool {
++        self.data.tag_predictor.as_ref().is_some_and(|m|m.single(token).is_some()||m.get(token).is_some())
++    }
+     /// Creates a new predictor from the model.
+     ///
+     /// # Arguments
+@@ -671,7 +835,7 @@
+         }
+         #[cfg(feature = "tag-prediction")]
+         let tag_predictor = predict_tags.then(|| {
+-            let mut tag_predictor = HashMap::new();
++            let mut tag_predictor = CompactTagMap::default();
+             for (i, tag_model) in model.0.tag_models.into_iter().enumerate() {
+                 n_tags = n_tags.max(tag_model.tags.len());
+                 // token does not duplicate in the model.
+@@ -685,6 +849,7 @@
+                 tag_char_ngram_model.push(tag_model.char_ngram_model);
+                 tag_type_ngram_model.push(tag_model.type_ngram_model);
+             }
++            tag_predictor.finish();
+             tag_predictor
+         });
+ 
+@@ -780,7 +945,10 @@
+             } else if b == CharacterBoundary::WordBoundary {
+                 if let Some(&range_start) = range_start.as_ref() {
+                     let token = sentence.text_substring(range_start, i + 1);
+-                    if let Some((token_id, tag_predictor)) = tag_predictor.get(token) {
++                    if let Some(reading)=tag_predictor.single(token) {
++                        assert!(!self.tag_scores);
++                        sentence.tags[i*self.data.n_tags]=Some(Cow::Borrowed(reading));
++                    } else if let Some((token_id, tag_predictor)) = tag_predictor.get(token) {
+                         scores.clear();
+                         scores.resize(tag_predictor.bias().len(), 0);
+                         tag_predictor.bias().add_scores(&mut scores);
+@@ -813,7 +981,11 @@
+         }
+         if let Some(&range_start) = range_start.as_ref() {
+             let token = sentence.text_substring(range_start, sentence.len());
+-            if let Some((token_id, tag_predictor)) = tag_predictor.get(token) {
++            if let Some(reading)=tag_predictor.single(token) {
++                assert!(!self.tag_scores);
++                let i=sentence.len()-1;
++                sentence.tags[i*self.data.n_tags]=Some(Cow::Borrowed(reading));
++            } else if let Some((token_id, tag_predictor)) = tag_predictor.get(token) {
+                 scores.clear();
+                 scores.resize(tag_predictor.bias().len(), 0);
+                 tag_predictor.bias().add_scores(&mut scores);
+@@ -849,6 +1021,19 @@
+         Ok(postcard::to_allocvec(&self.data)?)
+     }
+ 
++
++    /// Streaming load of a producer-verified artifact, with borrowed PMA scratch.
++    /// # Safety
++    /// Caller must verify the exact producer artifact before use.
++    pub unsafe fn deserialize_from_reader_unchecked<R:std::io::Read>(reader:R)->Result<Self>{
++        let mut scratch=vec![0u8; 32*1024*1024];
++        let (data,(mut reader,_))=postcard::from_io::<PredictorData,_>((reader,&mut scratch))?;
++        let mut tail=[0u8;1];
++        if reader.read(&mut tail).map_err(|_| VaporettoError::invalid_model("read tail"))?!=0 {
++            return Err(VaporettoError::invalid_model("trailing predictor bytes"));
++        }
++        Ok(Self{data,tag_scores:false})
++    }
+     /// Deserializes a predictor from a given slice and returns a tuple of the predictor and the remaining slice.
+     ///
+     /// # Safety

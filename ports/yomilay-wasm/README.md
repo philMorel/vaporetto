@@ -7,3 +7,5 @@ This port uses upstream Vaporetto 0.7.0 (0363844f2a22b2c3e377c1191e2e03d0d85ebcf
 Licenses: upstream MIT/Apache-2.0, official predictor BSD and bundled C Zstandard license texts are included.
 
 The first public pair is v0.7.0-fixed-block-v1.1. The previously validated local-only v1 runtime contained build-machine Cargo source paths in panic diagnostics. The canonical /cargo path remapping changes only that provenance/diagnostic representation, not the official stock model, JS glue, format or port source. The original local v1 was not published or overwritten. The canonical build passed the same 66,423-row fixed-block parity and 37,437 public H/V and selector-route regression tests.
+
+The fork's default-branch watcher reads the actual newest official stable release, rebuilds the fixed-block port and official model together, requires compatible JS and completed runtime smoke before any scheduled publication, and refuses equal or older upstream versions than the actual public release. Manual candidate tests never publish. These checks establish runtime/ABI compatibility only, not new-model full-corpus accuracy.

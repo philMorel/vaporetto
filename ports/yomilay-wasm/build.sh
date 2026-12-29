@@ -6,8 +6,7 @@ if [[ $# != 2 ]]; then echo "Usage: $0 OFFICIAL_STOCK.zst OUTPUT_DIRECTORY" >&2;
 root="$(cd "$(dirname "$0")" && pwd)"
 model="$(realpath "$1")"
 mkdir -p "$2"; out="$(realpath "$2")"
-printf '9bc4976ee9240c8d02159c2dc16e2de64467c5ebd9dc3d06af3c931a0410b249  %s\n' "$model" | sha256sum --check -
-[[ "$(stat -c %s "$model")" == 5328851 ]]
+printf '%s  %s\n' "${VAPORETTO_STOCK_SHA256:-9bc4976ee9240c8d02159c2dc16e2de64467c5ebd9dc3d06af3c931a0410b249}" "$model" | sha256sum --check -
 [[ "$(rustc --version)" == rustc\ 1.101.0* ]]
 [[ "$(wasm-bindgen --version)" == "wasm-bindgen 0.2.127" ]]
 export CC_wasm32_unknown_unknown="${CC_wasm32_unknown_unknown:-clang-19}"
