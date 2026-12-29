@@ -31,8 +31,8 @@ jobs:
           sudo apt-get install -y clang-19=1:19.1.7-20ubuntu4 llvm-19=1:19.1.7-20ubuntu4
           clang-19 --version
           llvm-ar-19 --version
-          test "$(dpkg-query -W -f='\${Version}' clang-19)" = 1:19.1.7-20ubuntu4
-          test "$(dpkg-query -W -f='\${Version}' llvm-19)" = 1:19.1.7-20ubuntu4
+          test "$(dpkg-query -W -f='${Version}' clang-19)" = 1:19.1.7-20ubuntu4
+          test "$(dpkg-query -W -f='${Version}' llvm-19)" = 1:19.1.7-20ubuntu4
           archive=wasm-bindgen-0.2.127-x86_64-unknown-linux-musl.tar.gz
           curl --proto '=https' --tlsv1.2 -fLSs --retry 3 "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.127/$archive" -o "$RUNNER_TEMP/$archive"
           printf '61d4a7dc85acfa0d2354ccc0b8361928c7e52a746d17f28ebaa795ed3dc1614a  %s\n' "$RUNNER_TEMP/$archive" | sha256sum -c -
