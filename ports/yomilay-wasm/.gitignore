@@ -1,2 +1,2 @@
-/src/model_identity.rs
-/src/stock_metadata.rs
+/target/
+/tools/target/

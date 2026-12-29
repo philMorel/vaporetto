@@ -1,0 +1,2 @@
+pub const COMPRESSED_BYTES:usize=16830229;
+pub const SHA256_HEX:&str="85095f844587cdf5aa46a18c354f3dfe0ce2495be34c4c28bbff30f56fde9840";

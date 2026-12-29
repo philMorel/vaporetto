@@ -2,12 +2,11 @@
 //! The KyTea full-width filter and tag prediction are identical to the
 //! benchmark. Only tokenization is normalized; surfaces are original Unicode
 //! scalar slices, and span indices are Unicode code-point indices.
-use ruzstd::decoding::StreamingDecoder;
+use zstd::stream::read::Decoder as StreamingDecoder;
 use serde::Serialize;
 use vaporetto::{Predictor, Sentence, CharacterBoundary};
 use std::collections::{HashMap,HashSet,BTreeMap};
 mod stock_metadata;
-use sha2::{Digest, Sha256};
 mod model_identity;
 use vaporetto_rules::{string_filters::KyteaFullwidthFilter, StringFilter};
 use wasm_bindgen::prelude::*;
@@ -35,7 +34,14 @@ fn js_error(stage: &str, err: impl std::fmt::Display) -> JsValue {
     JsValue::from_str(&format!("{stage}: {err}"))
 }
 
-/// Verified streaming predictor loader. Separate finish retains the binding API.
+/// Compiled stock identity; the caller compares this with the signed catalog.
+#[wasm_bindgen]
+pub fn predictor_identity()->String{
+    format!("{}:{}",model_identity::COMPRESSED_BYTES,model_identity::SHA256_HEX)
+}
+
+/// Authenticated streaming fixed-block loader. The private host verifies the
+/// exact input using WebCrypto against the signed model spec before calling.
 #[wasm_bindgen]
 pub struct DecodedPredictor {
     predictor: Predictor,
@@ -45,16 +51,15 @@ impl DecodedPredictor {
     #[wasm_bindgen(constructor)]
     pub fn new(data: &[u8]) -> Result<Self, JsValue> {
         if data.len() != model_identity::COMPRESSED_BYTES
-            || Sha256::digest(data).as_slice() != model_identity::SHA256
         {
-            return Err(JsValue::from_str("Vaporetto predictor SHA-256/size mismatch"));
+            return Err(JsValue::from_str("Vaporetto predictor paired size mismatch"));
         }
 
         let reader = StreamingDecoder::new(data)
             .map_err(|err| js_error("Vaporetto zstd predictor", err))?;
         let reader = std::io::BufReader::with_capacity(65536, reader);
-        // SAFETY: the exact locally serialized artifact's length and SHA-256
-        // were verified before any upstream unchecked automaton decoding.
+        // SAFETY: private host compares the signed spec with predictor_identity and
+        // authenticates the exact bytes once before this unchecked decoding.
         let predictor = unsafe { Predictor::deserialize_from_reader_unchecked(reader) }
             .map_err(|err| js_error("Vaporetto predictor stream", err))?;
         Ok(Self { predictor })

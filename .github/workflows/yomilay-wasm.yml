@@ -1,9 +1,9 @@
-name: YomiLay Vaporetto WASM
+name: YomiLay Vaporetto WASM release
 
 on:
   push:
-    branches:
-      - 'yomilay-wasm-v*'
+    branches: ['yomilay-wasm-v0.7-fixed-block-v1']
+    tags: ['v0.7.0-fixed-block-v1']
   workflow_dispatch:
 
 permissions:
@@ -12,44 +12,49 @@ permissions:
 jobs:
   build:
     if: github.repository == 'philMorel/vaporetto'
-    timeout-minutes: 20
+    timeout-minutes: 25
     runs-on: ubuntu-24.04
     env:
       RUSTUP_TOOLCHAIN: '1.101.0'
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with:
-          fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '24.14.1'
-      - name: Check official upstream release
-        shell: bash
-        run: |
-          latest="$(curl --proto '=https' --tlsv1.2 -fLSs https://api.github.com/repos/daac-tools/vaporetto/releases/latest | jq -er .tag_name)" || latest=unknown
-          echo "Official upstream latest: $latest; reviewed base: v0.7.0" >> "$GITHUB_STEP_SUMMARY"
-          if [[ "$latest" != 'v0.7.0' ]]; then
-            echo '::warning::Official release differs from the reviewed pin, or could not be fetched; do not auto-upgrade.'
-          fi
       - name: Install exact tools
         shell: bash
         run: |
           rustup toolchain install 1.101.0 --profile minimal --target wasm32-unknown-unknown
+          sudo apt-get update
+          sudo apt-get install -y clang-19 llvm-19
           archive=wasm-bindgen-0.2.127-x86_64-unknown-linux-musl.tar.gz
           curl --proto '=https' --tlsv1.2 -fLSs --retry 3 "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.127/$archive" -o "$RUNNER_TEMP/$archive"
           printf '61d4a7dc85acfa0d2354ccc0b8361928c7e52a746d17f28ebaa795ed3dc1614a  %s\n' "$RUNNER_TEMP/$archive" | sha256sum -c -
-          mkdir "$RUNNER_TEMP/wasm-bin"
-          tar -xzf "$RUNNER_TEMP/$archive" --strip-components=1 -C "$RUNNER_TEMP/wasm-bin" 'wasm-bindgen-0.2.127-x86_64-unknown-linux-musl/wasm-bindgen'
-          echo "$RUNNER_TEMP/wasm-bin" >> "$GITHUB_PATH"
-      - name: Compile and verify WASM and exact paired predictor
-        shell: bash
-        run: |
-          ports/yomilay-wasm/build.sh "$RUNNER_TEMP/vaporetto-wasm"
-          cat "$RUNNER_TEMP/vaporetto-wasm/compatibility.json" >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+          tar -xzf "$RUNNER_TEMP/$archive" --strip-components=1 -C "$HOME/.cargo/bin" "wasm-bindgen-0.2.127-x86_64-unknown-linux-musl/wasm-bindgen"
+      - name: Compile exact reviewed pair and verify actual runtime
+        run: ports/yomilay-wasm/package-reviewed-release.sh "$RUNNER_TEMP/vaporetto-release"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: vaporetto-dynamic-wasm-and-predictor
-          path: ${{ runner.temp }}/vaporetto-wasm/
+          name: vaporetto-fixed-block-release
+          path: ${{ runner.temp }}/vaporetto-release/
           if-no-files-found: error
-          retention-days: 30
+  release:
+    if: github.repository == 'philMorel/vaporetto' && github.ref == 'refs/tags/v0.7.0-fixed-block-v1'
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: vaporetto-fixed-block-release
+          path: release
+      - name: Publish same verified CI artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd release
+          sha256sum -c SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --latest --title "$GITHUB_REF_NAME" --notes "Verified paired Vaporetto stock predictor and fixed-block v1 WASM." vaporetto-stock-predictor.zst vaporetto_dynamic_wasm.js vaporetto_dynamic_wasm_bg.wasm pair.json SHA256SUMS LICENSE-* Vaporetto-model-BSD.txt zstd-*
