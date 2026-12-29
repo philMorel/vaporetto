@@ -16,7 +16,7 @@ cp "$root"/../../LICENSE-{MIT,APACHE} "$root"/licenses/* "$out/"
 (cd "$out"; sha256sum -c <<'SUM'
 85095f844587cdf5aa46a18c354f3dfe0ce2495be34c4c28bbff30f56fde9840  vaporetto-stock-predictor.zst
 717ce34fa36fc36b00bf0b1202553bf94809c9498992039624ae20aa3a843e1e  vaporetto_dynamic_wasm.js
-08db6f41ad8dde31920d22574f4b6249f05ca2b5d5e94bd191ff4c57a0196173  vaporetto_dynamic_wasm_bg.wasm
+32c5a3320d5d8c4182a5a64b69d0c11da5d750241a0b4390f0338de088182d2e  vaporetto_dynamic_wasm_bg.wasm
 SUM
 sha256sum vaporetto-stock-predictor.zst vaporetto_dynamic_wasm.js vaporetto_dynamic_wasm_bg.wasm pair.json LICENSE-* Vaporetto-model-BSD.txt zstd-* > SHA256SUMS)
 timeout --kill-after=5 45 node "$root/smoke.mjs" "$out"

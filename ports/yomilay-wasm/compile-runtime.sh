@@ -6,6 +6,8 @@ out="${2:?output directory}"
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$stage/target}"
 export CC_wasm32_unknown_unknown="${CC_wasm32_unknown_unknown:-clang-19}"
 export AR_wasm32_unknown_unknown="${AR_wasm32_unknown_unknown:-llvm-ar-19}"
+CARGO_ROOT="$(cd "${CARGO_HOME:-$HOME/.cargo}" && pwd)"
+export RUSTFLAGS="--remap-path-prefix=$CARGO_ROOT=/cargo"
 cargo build --locked --release --target wasm32-unknown-unknown --manifest-path "$stage/Cargo.toml"
 wasm-bindgen --target web --no-typescript --out-dir "$out" --out-name vaporetto_dynamic_wasm "$CARGO_TARGET_DIR/wasm32-unknown-unknown/release/yomilay_vaporetto_wasm.wasm"
 cat >>"$out/vaporetto_dynamic_wasm.js" <<'JS'

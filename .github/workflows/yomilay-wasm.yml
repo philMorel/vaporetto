@@ -3,7 +3,7 @@ name: YomiLay Vaporetto WASM release
 on:
   push:
     branches: ['yomilay-wasm-v0.7-fixed-block-v1']
-    tags: ['v0.7.0-fixed-block-v1']
+    tags: ['v0.7.0-fixed-block-v1.1']
   workflow_dispatch:
 
 permissions:
@@ -45,7 +45,7 @@ jobs:
           path: ${{ runner.temp }}/vaporetto-release/
           if-no-files-found: error
   release:
-    if: github.repository == 'philMorel/vaporetto' && github.ref == 'refs/tags/v0.7.0-fixed-block-v1'
+    if: github.repository == 'philMorel/vaporetto' && github.ref == 'refs/tags/v0.7.0-fixed-block-v1.1'
     needs: build
     runs-on: ubuntu-24.04
     permissions:
