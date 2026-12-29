@@ -8,6 +8,7 @@ name: deploy
 
 jobs:
   publish:
+    if: github.repository == 'daac-tools/vaporetto'
     name: Publish to Cloudflare Pages
     runs-on: ubuntu-latest
     permissions:

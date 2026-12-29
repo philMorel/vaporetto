@@ -1,0 +1,113 @@
+name: Upstream Vaporetto fixed-block watch
+
+on:
+  schedule:
+    - cron: '31 */6 * * *'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Optional stable upstream version for a test (no publishing)'
+        required: false
+        type: string
+      force:
+        description: 'Build even the reviewed version (no publishing)'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+concurrency:
+  group: vaporetto-upstream-watch
+  cancel-in-progress: false
+
+jobs:
+  candidate:
+    if: github.repository == 'philMorel/vaporetto'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    outputs:
+      publish: ${{ steps.plan.outputs.publish }}
+      tag: ${{ steps.plan.outputs.tag }}
+      port: ${{ steps.plan.outputs.port }}
+    env:
+      RUSTUP_TOOLCHAIN: '1.101.0'
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          ref: 'yomilay-wasm-v0.7-fixed-block-v1'
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24.14.1'
+      - name: Detect new official stable version
+        id: plan
+        env:
+          REQUESTED_TAG: ${{ inputs.tag }}
+          FORCE_BUILD: ${{ inputs.force }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ref="$(curl --proto '=https' -fsSL -H "Authorization: Bearer $GH_TOKEN" https://api.github.com/repos/daac-tools/vaporetto/releases/latest | jq -er .tag_name)"
+          tag="${REQUESTED_TAG:-$ref}"
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          build="$(python3 -c 'import sys; print(str(tuple(map(int,sys.argv[1][1:].split(".")))>(0,7,0)).lower())' "$tag")"
+          if [ "$FORCE_BUILD" = true ]; then build=true; fi
+          publish=false
+          if [ "$GITHUB_EVENT_NAME" = schedule ] && [ "$build" = true ]; then
+            published="$(curl --proto '=https' -fsSL -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/$GITHUB_REPOSITORY/releases/latest" | jq -er .tag_name)"
+            newer="$(python3 -c 'import re,sys; a=re.fullmatch(r"v(\d+)\.(\d+)\.(\d+)",sys.argv[1]); b=re.fullmatch(r"v(\d+)\.(\d+)\.(\d+)-fixed-block-v[0-9]+(?:\.[0-9]+)*",sys.argv[2]); assert a and b; print(str(tuple(map(int,a.groups()))>tuple(map(int,b.groups()))).lower())' "$tag" "$published")"
+            if [ "$newer" != true ]; then build=false; fi
+          fi
+          if [ "$GITHUB_EVENT_NAME" = schedule ] && [ "$build" = true ]; then
+            code="$(curl --proto '=https' -sSL -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/$GITHUB_REPOSITORY/releases/tags/$tag-fixed-block-v1")"
+            case "$code" in 200) build=false;; 404) publish=true;; *) exit 1;; esac
+          fi
+          printf 'tag=%s\nbuild=%s\npublish=%s\nport=%s\n' "$tag" "$build" "$publish" "$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - name: Install exact tools
+        if: steps.plan.outputs.build == 'true'
+        run: |
+          rustup toolchain install 1.101.0 --profile minimal --target wasm32-unknown-unknown
+          sudo apt-get update
+          sudo apt-get install -y clang-19=1:19.1.7-20ubuntu4 llvm-19=1:19.1.7-20ubuntu4
+          clang-19 --version
+          llvm-ar-19 --version
+          archive=wasm-bindgen-0.2.127-x86_64-unknown-linux-musl.tar.gz
+          curl --proto '=https' --tlsv1.2 -fLSs --retry 3 "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.127/$archive" -o "$RUNNER_TEMP/$archive"
+          printf '61d4a7dc85acfa0d2354ccc0b8361928c7e52a746d17f28ebaa795ed3dc1614a  %s\n' "$RUNNER_TEMP/$archive" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$archive" --strip-components=1 -C "$HOME/.cargo/bin" "wasm-bindgen-0.2.127-x86_64-unknown-linux-musl/wasm-bindgen"
+      - name: Rebuild the actual upstream candidate and verify compatibility
+        if: steps.plan.outputs.build == 'true'
+        env:
+          TAG: ${{ steps.plan.outputs.tag }}
+        run: |
+          set -o pipefail
+          ports/yomilay-wasm/build-upstream-candidate.sh "$TAG" "$RUNNER_TEMP/candidate" 2>&1 | tee "$RUNNER_TEMP/build.log"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: steps.plan.outputs.build == 'true' && always()
+        with:
+          name: vaporetto-candidate
+          path: |
+            ${{ runner.temp }}/candidate/
+            ${{ runner.temp }}/build.log
+          if-no-files-found: warn
+  release:
+    if: github.repository == 'philMorel/vaporetto' && needs.candidate.outputs.publish == 'true'
+    needs: candidate
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: vaporetto-candidate
+          path: verified
+      - name: Publish the same verified paired candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.candidate.outputs.tag }}
+          PORT: ${{ needs.candidate.outputs.port }}
+        run: |
+          cd verified/candidate
+          sha256sum -c SHA256SUMS
+          test "$(jq -er .portCommit pair.json)" = "$PORT"
+          gh release create "$TAG-fixed-block-v1" --repo "$GITHUB_REPOSITORY" --target "$PORT" --latest --title "$TAG-fixed-block-v1" --notes "Automatically built from the stable official crate and stock model, compatible JS and completed runtime smoke." vaporetto-stock-predictor.zst vaporetto_dynamic_wasm.js vaporetto_dynamic_wasm_bg.wasm pair.json SHA256SUMS LICENSE-* Vaporetto-model-BSD.txt zstd-* Cargo.lock
